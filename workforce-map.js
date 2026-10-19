@@ -19,28 +19,27 @@
   var selState = null;
   var filt = 'all';
 
+  // Quote-aware CSV parser: fields may span lines (the hiring sheet's
+  // Comments column is multi-line), so scan characters instead of lines.
   function parseCSV(text) {
-    var rows = [];
-    var lines = text.split(/\r?\n/);
-    for (var li = 0; li < lines.length; li++) {
-      var line = lines[li];
-      if (!line.trim()) continue;
-      var row = [], i = 0, field = '', inQ = false;
-      while (i <= line.length) {
-        var ch = line[i];
-        if (inQ) {
-          if (ch === '"' && line[i + 1] === '"') { field += '"'; i += 2; }
-          else if (ch === '"') { inQ = false; i++; }
-          else { field += (ch || ''); i++; }
-        } else {
-          if (ch === '"') { inQ = true; i++; }
-          else if (ch === ',' || i === line.length) { row.push(field.trim()); field = ''; i++; }
-          else { field += ch; i++; }
-        }
-      }
-      rows.push(row);
+    var rows = [], row = [], field = '', inQ = false;
+    var src = String(text || '');
+    for (var i = 0; i < src.length; i++) {
+      var ch = src[i];
+      if (inQ) {
+        if (ch === '"' && src[i + 1] === '"') { field += '"'; i++; }
+        else if (ch === '"') { inQ = false; }
+        else { field += ch; }
+      } else if (ch === '"') { inQ = true; }
+      else if (ch === ',') { row.push(field.trim()); field = ''; }
+      else if (ch === '\n' || ch === '\r') {
+        if (ch === '\r' && src[i + 1] === '\n') i++;
+        row.push(field.trim()); field = '';
+        rows.push(row); row = [];
+      } else { field += ch; }
     }
-    return rows;
+    if (field.length || row.length) { row.push(field.trim()); rows.push(row); }
+    return rows.filter(function (r) { return r.some(function (v) { return v.length; }); });
   }
 
   function normState(s) {
@@ -127,7 +126,11 @@
         var raw2 = getValue(nhRow, ['Licensed state', 'State']) || rn[2] || '';
         var sp2 = getValue(nhRow, ['License Type', 'Speciality', 'Specialty']) || rn[3] || '';
         var is2 = getValue(nhRow, ['Status', 'Interview Status']) || '';
-        var rate = getValue(nhRow, ['Rate', 'Comments']) || '';
+        // Closed-out candidates are not a hiring pipeline.
+        if (/not\s*proceed|no\s*response|on\s*hold|withdr|no[-\s]*show|declin|reject/i.test(is2)) continue;
+        var rateText = getValue(nhRow, ['Rate', 'Comments']) || '';
+        var rateMatch = rateText.match(/rate[^$0-9\n]{0,25}\$?\s*([0-9]{2,3}(?:\.[0-9]+)?)/i) || rateText.match(/\$\s*([0-9]{2,3}(?:\.[0-9]+)?)\s*(?:\/|per)?\s*(?:h\b|hr|hour)/i);
+        var rate = rateMatch ? rateMatch[1] : '';
         var parts2 = raw2.split(/[,\/]/).map(function (s) { return s.trim(); }).filter(Boolean);
         for (var q = 0; q < parts2.length; q++) {
           var state2 = normState(parts2[q]);

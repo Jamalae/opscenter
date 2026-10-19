@@ -1070,7 +1070,7 @@ function renderIntakeView() {
     const src = (row.referralSource || '').trim() || 'Unspecified';
     if (!sourceStats[src]) sourceStats[src] = { count: 0, converted: 0, states: new Set() };
     sourceStats[src].count += 1;
-    if (row.state) sourceStats[src].states.add(row.state);
+    OpsSheets.utils.splitStates(row.state || '').forEach((s) => sourceStats[src].states.add(s));
     const cred = String(row.credentialing || '').toLowerCase();
     const intv = String(row.interviewStatus || '').toLowerCase();
     if (/complete|active|approved|hired|done/.test(cred) || /completed|selected|hired/.test(intv)) {
@@ -1298,7 +1298,9 @@ function renderAgingView() {
 // table. Status buckets are inferred from common values.
 function renderCredentialingView() {
   if (!model || !el.credentialingTable) return;
-  const rows = (model.dataset.newHiring || []).filter((r) => r.credentialing || r.interviewStatus);
+  // Only candidates who have signed/onboarded (or have an explicit credentialing
+  // note) are in the credentialing pipeline; earlier-stage rows stay out.
+  const rows = (model.dataset.newHiring || []).filter((r) => r.credentialing || /contract signed|onboard/i.test(r.interviewStatus || ''));
 
   function classify(c) {
     const s = String(c || '').toLowerCase();

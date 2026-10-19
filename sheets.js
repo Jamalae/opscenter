@@ -14,7 +14,7 @@ const OpsSheets = (() => {
     { id: 'finalHires', label: 'Final Sheet', sheetName: 'Final Sheet', gid: '1249804960' },
     { id: 'currentWorkforce', label: 'Current Workforce', sheetName: 'Current Work force', gid: '1575031700' },
     { id: 'resumePool', label: 'Resume Pool', sheetName: 'Resume Pool', gid: '624754739' },
-    { id: 'newHiring', label: 'New Hiring', sheetName: 'New Hiring', gid: '1396856298' },
+    { id: 'newHiring', label: 'LinkedIn Hiring', sheetName: 'New Hiring', gid: '1396856298' },
   ];
   const AGING_TAB_CONFIG = [
     { id: 'insuranceAging', label: 'Insurance Aging', sheetName: 'Insurance Aging' },
@@ -57,48 +57,67 @@ const OpsSheets = (() => {
     return buildCsvUrl(tab.gid, tab.csvBase);
   }
 
-  function parseCSVRow(line) {
-    const result = [];
-    let current = '';
+  // RFC 4180-style parser: quoted fields may contain commas, escaped quotes
+  // ("") and line breaks. The hiring sheet's Comments cells are multi-line,
+  // so splitting on newlines first would shred rows.
+  function parseCSVRecords(text) {
+    const source = String(text || '');
+    const records = [];
+    let row = [];
+    let field = '';
     let inQuotes = false;
 
-    for (let i = 0; i < line.length; i += 1) {
-      const char = line[i];
-      if (char === '"') {
-        if (inQuotes && line[i + 1] === '"') {
-          current += '"';
-          i += 1;
+    for (let i = 0; i < source.length; i += 1) {
+      const char = source[i];
+      if (inQuotes) {
+        if (char === '"') {
+          if (source[i + 1] === '"') {
+            field += '"';
+            i += 1;
+          } else {
+            inQuotes = false;
+          }
         } else {
-          inQuotes = !inQuotes;
+          field += char;
         }
-      } else if (char === ',' && !inQuotes) {
-        result.push(current);
-        current = '';
+      } else if (char === '"') {
+        inQuotes = true;
+      } else if (char === ',') {
+        row.push(field);
+        field = '';
+      } else if (char === '\n' || char === '\r') {
+        if (char === '\r' && source[i + 1] === '\n') i += 1;
+        row.push(field);
+        records.push(row);
+        row = [];
+        field = '';
       } else {
-        current += char;
+        field += char;
       }
     }
 
-    result.push(current);
-    return result;
+    if (field.length || row.length) {
+      row.push(field);
+      records.push(row);
+    }
+
+    return records.filter((record) => record.some((value) => String(value).trim().length));
+  }
+
+  function parseCSVRow(line) {
+    return parseCSVRecords(line)[0] || [];
   }
 
   function parseCSV(text) {
-    const lines = String(text || '')
-      .split('\n')
-      .map((line) => line.replace(/\r$/, ''))
-      .filter((line) => line.trim().length);
+    const records = parseCSVRecords(text);
+    if (!records.length) return [];
 
-    if (!lines.length) return [];
-
-    const headers = parseCSVRow(lines[0]).map((header) => header.trim());
-    return lines.slice(1).map((line) => {
-      const values = parseCSVRow(line);
-      return headers.reduce((row, header, index) => {
-        row[header] = (values[index] || '').trim();
-        return row;
-      }, {});
-    });
+    const headers = records[0].map((header) => header.trim());
+    return records.slice(1).map((values) => headers.reduce((row, header, index) => {
+      if (!header) return row;
+      row[header] = (values[index] || '').trim();
+      return row;
+    }, {}));
   }
 
   function cleanText(value) {
@@ -366,22 +385,160 @@ const OpsSheets = (() => {
     };
   }
 
+  // ---- New Hiring (LinkedIn Hiring Sheet) helpers -------------------------
+  // The hiring feed is the "Linked in" tab of the LinkedIn Hiring Sheet.
+  // Columns: Sr. · Candidate Name · Status · Licensed state · License Type ·
+  // Resume · License 1 · Received License · Address · Interview Date ·
+  // Date Contract Signed · Comments · Lisa Comments · Contract Status.
+  // Rate, hours, age group and languages live as free text inside Comments,
+  // so they are extracted below. The legacy "New Hiring" column names are
+  // still accepted as fallbacks.
+
+  const HIRING_STATUS_CANON = [
+    [/onboard/i, 'Onboarded'],
+    [/contract\s*signed/i, 'Contract Signed'],
+    [/contract\s*sent/i, 'Contract Sent'],
+    [/pending\s*contract/i, 'Pending Contract Signing'],
+    [/interview/i, 'Interview Stage'],
+    [/new\s*applicant/i, 'New Applicant'],
+    [/no\s*response/i, 'No Response'],
+    [/on\s*hold/i, 'On Hold'],
+    [/not\s*proceed|not\s*selected|withdr|no[-\s]*show|declin|reject/i, 'Not Proceeding'],
+  ];
+
+  function normalizeHiringStatus(value) {
+    const text = cleanText(value);
+    if (!text) return '';
+    const match = HIRING_STATUS_CANON.find(([pattern]) => pattern.test(text));
+    return match ? match[1] : text;
+  }
+
+  function normalizeLicenseType(value) {
+    const text = cleanText(value);
+    if (!text) return '';
+    const upper = text.toUpperCase();
+    if (/\bPMHNP\b|\bNP\b|NURSE PRACT/.test(upper)) return 'PMHNP';
+    if (/\bLCSWS?\b/.test(upper)) return 'LCSW';
+    if (/\bACSW\b|\bASW\b/.test(upper)) return 'ACSW';
+    if (/\bLPCC?\b/.test(upper)) return 'LPC';
+    if (/\bLMFT\b/.test(upper)) return 'LMFT';
+    if (/\bLMHC\b/.test(upper)) return 'LMHC';
+    if (/\bMD\b|\bDO\b|PSYCHIATRIST|PHYSICIAN/.test(upper)) return 'MD';
+    if (/PSYCHOLOG|\bPHD\b|\bPSYD\b/.test(upper)) return 'Psychologist';
+    return text.split(/[\n,/]/)[0].trim();
+  }
+
+  function noteLines(...values) {
+    return values
+      .map((value) => String(value || ''))
+      .join('\n')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+  }
+
+  function findNote(lines, pattern) {
+    for (let i = 0; i < lines.length; i += 1) {
+      const match = lines[i].match(pattern);
+      if (match) return cleanText(match[1] !== undefined ? match[1] : match[0]);
+    }
+    return '';
+  }
+
+  function extractRate(lines) {
+    // Prefer a dollar figure that sits next to the word "rate" ("agreed
+    // rate: $100/hr", "Rate: $40/hr"), then any "$75H"-style figure that
+    // reads as hourly. Ignore per-15-minute add-ons like "$30 15 minutes".
+    const nearRate = findNote(lines, /rate[^$0-9\n]{0,25}\$?\s*([0-9]{2,3}(?:\.[0-9]+)?)/i);
+    if (nearRate) return Number(nearRate);
+    const hourly = findNote(lines, /\$\s*([0-9]{2,3}(?:\.[0-9]+)?)\s*(?:\/|per)?\s*(?:h\b|hr|hour)/i);
+    if (hourly) return Number(hourly);
+    const bare = findNote(lines, /^\$\s*([0-9]{2,3}(?:\.[0-9]+)?)\b/);
+    return bare ? Number(bare) : null;
+  }
+
+  function extractHours(lines) {
+    return findNote(lines, /hours?\s*(?:per\s*week|\/\s*week|\/\s*wk)?\s*[:\-]\s*(.+)$/i)
+      || findNote(lines, /(?:^|[^$0-9])((?:up to\s*|more than\s*|over\s*)?[0-9]{1,2}(?:\s*[-\/]\s*[0-9]{1,2})?\s*(?:h\b|hrs?\b|hours?\b)[^,\n]*)/i);
+  }
+
+  function extractAgeGroup(lines) {
+    return findNote(lines, /age\s*(?:group|range)?\s*[:\-]\s*(.+)$/i)
+      || findNote(lines, /\b([0-9]{1,2}\s*(?:yrs?|years?)\s*(?:old)?\s*(?:and|&|\+)\s*(?:up|above|older)\b[^,\n]*)/i);
+  }
+
+  function extractLanguages(lines) {
+    const spoken = findNote(lines, /(?:speaks?|languages?|fluent in)\s*[:\-]?\s*(.+)$/i);
+    if (spoken) return spoken;
+    const bilingual = findNote(lines, /\b(bilingual[^,\n]*)/i);
+    if (!bilingual) return '';
+    return /bilingual\s*[-:]?\s*no\b/i.test(bilingual) ? '' : bilingual;
+  }
+
+  function extractDea(lines) {
+    // Keep just the clause around "DEA" so long narrative notes don't flood
+    // the table cell.
+    const dea = findNote(lines, /((?:[^\s.,;]+\s+){0,6}\bDEAs?\b(?:\s+[^\s.,;]+){0,6})/i);
+    return dea ? dea.replace(/^["'\s-]+|["'\s-]+$/g, '') : '';
+  }
+
+  // Derive a credentialing stage from the contract/credentialing notes so the
+  // credentialing pipeline, state scoring and issue queue keep working.
+  // "cred[a-z]*" tolerates the spelling variants in the sheet
+  // (credentialing / credntialing / credentaling).
+  function deriveCredentialing(status, lines) {
+    const text = lines.join(' ').toLowerCase();
+    if (/onboard/.test(status.toLowerCase()) || /cred[a-z]*\s*(?:sheet\s*)?(?:complete|completed|done)\b|credentialed\b/.test(text)) {
+      return 'Complete';
+    }
+    if (/cred[a-z]*\s*sheet\s*(?:re?ce?i?ved|recived|recieved|shared|returned|filled|submitted|completed)/.test(text)
+      || /cred[a-z]*\s*(?:in\s*progress|started|submitted|in\s*process)/.test(text)) {
+      return 'In progress — credentialing sheet received';
+    }
+    if (/cred[a-z]*\s*sheet\s*sent|cred[a-z]*\s*(?:sheet|form)\s*(?:to be|will be)\s*sent/.test(text)) {
+      return 'Pending — credentialing sheet sent';
+    }
+    if (/contract\s*signed/.test(status.toLowerCase())) {
+      return 'Pending — awaiting credentialing sheet';
+    }
+    return '';
+  }
+
   function normalizeNewHiringRow(row) {
+    const name = cleanText(getRowValueByAliases(row, ['Candidate Name', 'Name', 'Provider Name']));
+    const status = normalizeHiringStatus(getRowValueByAliases(row, ['Status', 'Interview Status']));
+    const comments = String(getRowValueByAliases(row, ['Comments', 'Notes']) || '');
+    const lisaComments = String(getRowValueByAliases(row, ['Lisa Comments']) || '');
+    const contractStatus = String(getRowValueByAliases(row, ['Contract Status']) || '');
+    const commentLines = noteLines(comments);
+    const allLines = noteLines(comments, lisaComments, contractStatus);
+
+    // Look in Comments first, then fall back to Lisa's notes / Contract Status.
+    const fromNotes = (extractor) => extractor(commentLines) || extractor(allLines);
+    const explicitRate = cleanText(row.Rate);
+    const rateValue = explicitRate ? parseRate(explicitRate) : fromNotes(extractRate);
+    const rateLabel = explicitRate || (rateValue ? `$${rateValue}/hr` : '');
+
     return {
-      name: cleanText(row['Candidate Name']),
+      name,
       resume: cleanText(row.Resume),
-      state: cleanText(row.State),
-      specialty: cleanText(row.Specliality),
-      ageGroup: cleanText(row['Age Group']),
-      languages: cleanText(row.Languages),
-      dea: cleanText(row.DEA),
-      rateLabel: cleanText(row.Rate),
-      rateValue: parseRate(row.Rate),
+      state: cleanText(getRowValueByAliases(row, ['Licensed state', 'Licensed States', 'State', 'States'])),
+      receivedLicense: cleanText(getRowValueByAliases(row, ['Received License'])),
+      specialty: normalizeLicenseType(getRowValueByAliases(row, ['License Type', 'Specliality', 'Speciality', 'Specialty'])),
+      ageGroup: cleanText(row['Age Group']) || fromNotes(extractAgeGroup),
+      languages: cleanText(row.Languages) || fromNotes(extractLanguages),
+      dea: cleanText(row.DEA) || extractDea(allLines),
+      rateLabel,
+      rateValue,
       totalExperience: cleanText(row['Total Exp']),
-      hours: cleanText(row.Hours),
-      interviewStatus: cleanText(row['Interview Status']),
-      referralSource: cleanText(row['Referral Source']),
-      credentialing: cleanText(row.Credentaling),
+      hours: cleanText(row.Hours) || fromNotes(extractHours),
+      interviewStatus: status,
+      interviewDate: cleanText(getRowValueByAliases(row, ['Interview Date'])),
+      contractSignedDate: cleanText(getRowValueByAliases(row, ['Date Contract Signed', 'Contract Signed'])),
+      referralSource: cleanText(getRowValueByAliases(row, ['Referral Source', 'Source'])) || 'LinkedIn',
+      credentialing: cleanText(getRowValueByAliases(row, ['Credentaling', 'Credentialing'])) || deriveCredentialing(status, allLines),
+      contractStatus: cleanText(contractStatus),
+      comments: cleanText(comments),
       source: 'New Hiring',
     };
   }
@@ -758,21 +915,56 @@ const OpsSheets = (() => {
     });
 
     dataset.newHiring.forEach((item) => {
-      const interviewStatus = item.interviewStatus.toLowerCase();
-      const credentialing = item.credentialing.toLowerCase();
       if (!item.name) return;
+      const status = item.interviewStatus.toLowerCase();
+      const credentialing = item.credentialing.toLowerCase();
+      const profile = [item.specialty, item.rateLabel, item.hours].filter(Boolean).join(' · ');
 
-      if (!item.dea || item.dea.toLowerCase() === 'no' || !item.credentialing || interviewStatus.includes('completed')) {
+      // Closed or not-yet-engaged rows are not operational issues.
+      if (!status || /not proceeding|no response|on hold|onboarded|new applicant/.test(status)) return;
+
+      if (/pending contract|contract sent/.test(status)) {
         issues.push({
           name: item.name,
           source: item.source,
           state: item.state || 'Unknown',
           owner: 'Recruiting',
-          status: item.interviewStatus || 'Intake review',
-          priority: !item.credentialing ? 'High' : 'Medium',
-          risk: !item.dea || item.dea.toLowerCase() === 'no' ? 'Licensing gap' : 'Unclear intake handoff',
-          detail: [item.credentialing, item.referralSource, item.rateLabel].filter(Boolean).join(' · ') || 'Missing intake details',
-          timeline: item.hours || 'Open',
+          status: item.interviewStatus,
+          priority: 'High',
+          risk: 'Contract pending',
+          detail: profile || 'Awaiting signed contract',
+          timeline: item.interviewDate ? `Interviewed ${item.interviewDate}` : 'Open',
+        });
+        return;
+      }
+
+      if (/contract signed/.test(status)) {
+        if (/complete/.test(credentialing)) return;
+        issues.push({
+          name: item.name,
+          source: item.source,
+          state: item.state || 'Unknown',
+          owner: 'Credentialing',
+          status: item.credentialing || 'Awaiting credentialing sheet',
+          priority: /received|in progress/.test(credentialing) ? 'Medium' : 'High',
+          risk: 'Delayed activation',
+          detail: [profile, item.dea].filter(Boolean).join(' · ') || 'Signed contract, credentialing not started',
+          timeline: item.contractSignedDate ? `Signed ${item.contractSignedDate}` : 'Open',
+        });
+        return;
+      }
+
+      if (/interview/.test(status)) {
+        issues.push({
+          name: item.name,
+          source: item.source,
+          state: item.state || 'Unknown',
+          owner: 'Recruiting',
+          status: item.interviewStatus,
+          priority: 'Medium',
+          risk: 'Interview follow-up',
+          detail: profile || 'Interview in progress',
+          timeline: item.interviewDate || 'Open',
         });
       }
     });
@@ -939,7 +1131,9 @@ const OpsSheets = (() => {
 
     const workforceStates = uniq(dataset.currentWorkforce.map((item) => item.licensedState));
     const openInterviewCount = dataset.interviews.filter((item) => !/done|selected/i.test(item.status)).length;
-    const finalSignedCount = dataset.finalHires.length;
+    // Final Sheet is retired; signed/onboarded rows in the hiring feed stand in for it.
+    const finalSignedCount = dataset.finalHires.length
+      || dataset.newHiring.filter((item) => /contract signed|onboard/i.test(item.interviewStatus)).length;
     const activeWorkforceCount = uniq(dataset.currentWorkforce.map((item) => item.providerName)).length;
     const referralSourceCount = dataset.newHiring.filter((item) => item.referralSource).length;
     const issues = deriveIssues(dataset, sourceMeta);
@@ -964,8 +1158,8 @@ const OpsSheets = (() => {
       filterValues: {
         states: uniq([
           ...dataset.interviews.map((item) => item.state),
-          ...dataset.newHiring.map((item) => item.state),
-          ...dataset.currentWorkforce.map((item) => item.licensedState),
+          ...dataset.newHiring.flatMap((item) => splitStates(item.state)),
+          ...dataset.currentWorkforce.flatMap((item) => splitStates(item.licensedState)),
         ]),
         specialties: uniq([
           ...dataset.currentWorkforce.map((item) => item.specialty),
@@ -1119,8 +1313,11 @@ const OpsSheets = (() => {
       cleanText,
       parseDate,
       parseRate,
+      parseCSV,
       splitStates,
       uniq,
+      normalizeNewHiringRow,
+      normalizeHiringStatus,
     },
   };
 })();

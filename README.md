@@ -26,6 +26,23 @@ The current published workbook is:
 
 If Google stops serving all tabs from that legacy published workbook, define `window.OPS_CENTER_SOURCE_OVERRIDES` before [`sheets.js`](/Users/yasirahmad/Documents/GitHub/opscenter/sheets.js) loads. You can either set `primaryWorkbookSheetId` to a link-shared workbook ID that supports anonymous `gviz` CSV access, or override tabs individually with keys like `candidatePool`, `interviews`, `finalHires`, `currentWorkforce`, `resumePool`, and `newHiring`.
 
+### Hiring feed (LinkedIn Hiring Sheet)
+
+The `newHiring` source is overridden in `index.html` to the **LinkedIn Hiring Sheet** (`1lsR5P5rhNnXudm7bG0i5buI27aeznZAHKxYWJpYlYng`, "Linked in" tab, `gid=2035887738`). It replaced the old "New Hiring" tab. Its columns are:
+
+`Sr. · Candidate Name · Status · Licensed state · License Type · Resume · License 1 · Received License · Address · Interview Date · Date Contract Signed · Comments · Lisa Comments · Contract Status`
+
+`normalizeNewHiringRow` in `sheets.js` maps these onto the dashboard model:
+
+- `Status` → pipeline status, canonicalised to: New Applicant · Interview Stage · Pending Contract Signing · Contract Sent · Contract Signed · Onboarded · On Hold · No Response · Not Proceeding
+- `Licensed state` → `state` (comma-separated full state names, same convention as Current Workforce)
+- `License Type` → `specialty` (PMHNP / LCSW / ACSW / LPC / LMFT / MD …)
+- `Comments` (free text) → rate (`agreed rate: $100/hr`), hours, age group, languages; `Lisa Comments` is used as a fallback
+- `Lisa Comments` + `Contract Status` → derived `credentialing` stage (sheet sent → received → complete). Rows marked Onboarded count as Complete.
+- Referral source defaults to `LinkedIn`.
+
+Only candidates in Pending Contract Signing / Contract Sent / Contract Signed (without completed credentialing) / Interview Stage generate Ops Center issues; Not Proceeding, No Response, On Hold, New Applicant and Onboarded rows are informational.
+
 ## Local preview
 
 Because the app fetches CSV data over HTTP, preview it with a simple static server instead of opening `index.html` directly from Finder.
